@@ -33,6 +33,52 @@
 /************************************************************************/
 /* RING BUFFER MANAGEMENT											  */
 /************************************************************************/
+
+#ifndef MAX_GPU_RING_BUFFER_FRAME_SLOTS
+#define MAX_GPU_RING_BUFFER_FRAME_SLOTS 8u
+#endif
+
+#ifndef GPU_RING_BUFFER_DEFAULT_FRAME_SLOTS
+#define GPU_RING_BUFFER_DEFAULT_FRAME_SLOTS 4u
+#endif
+
+typedef enum GPURingBufferResult
+{
+    GPU_RING_BUFFER_RESULT_OK = 0,
+    GPU_RING_BUFFER_RESULT_INVALID_ARGUMENT,
+    GPU_RING_BUFFER_RESULT_INVALID_FRAME,
+    GPU_RING_BUFFER_RESULT_TOO_SMALL,
+    GPU_RING_BUFFER_RESULT_OUT_OF_BOUNDS,
+    GPU_RING_BUFFER_RESULT_FRAME_SLOT_EXHAUSTED,
+    GPU_RING_BUFFER_RESULT_FRAME_STILL_IN_USE,
+    GPU_RING_BUFFER_RESULT_WAITING_ON_FENCE,
+    GPU_RING_BUFFER_RESULT_EXTERNALLY_REFERENCED,
+} GPURingBufferResult;
+
+typedef bool (*GPURingBufferFenceStatusFn)(void* pUserData, Fence* pFence);
+
+// One row per frame slot.
+// buffer (pBuffer) -> frame slot (mFrameSlot) -> write offset (mWriteOffset) -> in-use flag (mInUse)
+// The range fields describe the bytes owned by this frame. A wrapped frame owns two half-open ranges:
+// [mRangeStart, capacity) and [0, mRangeEnd).
+typedef struct GPURingBufferFrameSlot
+{
+    Buffer*  pBuffer;
+    uint32_t mFrameSlot;
+    uint64_t mWriteOffset;
+    bool     mInUse;
+
+    uint64_t mFrameIndex;
+    uint64_t mRangeStart;
+    uint64_t mRangeEnd;
+    uint64_t mAllocationCount;
+    uint32_t mGeneration;
+    uint32_t mExternalReferences;
+    Fence*   pFence;
+    bool     mFenceComplete;
+    bool     mWrapped;
+} GPURingBufferFrameSlot;
+
 typedef struct GPURingBuffer
 {
     Renderer* pRenderer;
@@ -41,13 +87,383 @@ typedef struct GPURingBuffer
     uint32_t mBufferAlignment;
     uint64_t mMaxBufferSize;
     uint64_t mCurrentBufferOffset;
+
+    GPURingBufferFrameSlot mFrameSlots[MAX_GPU_RING_BUFFER_FRAME_SLOTS];
+    uint32_t               mFrameSlotCount;
+    uint32_t               mCurrentFrameSlot;
+    uint32_t               mFrameGeneration;
+    uint64_t               mCurrentFrameIndex;
+    GPURingBufferFenceStatusFn pFenceStatusFn;
+    void*                      pFenceStatusUserData;
+    GPURingBufferResult        mLastResult;
+    bool                       mFrameManaged;
+    bool                       mCurrentFrameOpen;
 } GPURingBuffer;
 
 typedef struct GPURingBufferOffset
 {
     Buffer*  pBuffer;
     uint64_t mOffset;
+    uint64_t mSize;
+    uint32_t mFrameSlot;
+    uint32_t mFrameGeneration;
 } GPURingBufferOffset;
+
+static inline bool tfRingBufferRangesOverlap(uint64_t beginA, uint64_t endA, uint64_t beginB, uint64_t endB)
+{
+    return beginA < endB && beginB < endA;
+}
+
+static inline uint64_t tfRingBufferRoundUp(uint64_t value, uint64_t alignment, bool* pSuccess)
+{
+    *pSuccess = false;
+    if (alignment == 0 || value > UINT64_MAX - (alignment - 1))
+    {
+        return 0;
+    }
+
+    *pSuccess = true;
+    return (value + alignment - 1) / alignment * alignment;
+}
+
+static inline void tfResetGPURingBufferFrameSlots(GPURingBuffer* pRingBuffer, bool resetCursor)
+{
+    if (resetCursor)
+    {
+        pRingBuffer->mCurrentBufferOffset = 0;
+    }
+
+    if (pRingBuffer->mFrameSlotCount == 0)
+    {
+        pRingBuffer->mFrameSlotCount = GPU_RING_BUFFER_DEFAULT_FRAME_SLOTS;
+    }
+    if (pRingBuffer->mFrameSlotCount > MAX_GPU_RING_BUFFER_FRAME_SLOTS)
+    {
+        pRingBuffer->mFrameSlotCount = MAX_GPU_RING_BUFFER_FRAME_SLOTS;
+    }
+
+    for (uint32_t i = 0; i < pRingBuffer->mFrameSlotCount; ++i)
+    {
+        GPURingBufferFrameSlot* pSlot = &pRingBuffer->mFrameSlots[i];
+        *pSlot = {};
+        pSlot->pBuffer = pRingBuffer->pBuffer;
+        pSlot->mFrameSlot = i;
+    }
+
+    pRingBuffer->mCurrentFrameSlot = UINT32_MAX;
+    pRingBuffer->mCurrentFrameIndex = UINT64_MAX;
+    pRingBuffer->mCurrentFrameOpen = false;
+}
+
+static inline bool tfRingBufferFrameSlotIntersects(const GPURingBufferFrameSlot* pSlot, uint64_t begin, uint64_t end,
+                                                    uint64_t capacity)
+{
+    if (!pSlot->mInUse || pSlot->mAllocationCount == 0 || begin == end)
+    {
+        return false;
+    }
+
+    if (pSlot->mWrapped)
+    {
+        return tfRingBufferRangesOverlap(begin, end, pSlot->mRangeStart, capacity) ||
+               tfRingBufferRangesOverlap(begin, end, 0, pSlot->mRangeEnd);
+    }
+
+    return tfRingBufferRangesOverlap(begin, end, pSlot->mRangeStart, pSlot->mRangeEnd);
+}
+
+static inline void tfRetireGPURingBufferFrameSlot(GPURingBuffer* pRingBuffer, GPURingBufferFrameSlot* pSlot)
+{
+    if (pRingBuffer->mCurrentFrameSlot == pSlot->mFrameSlot)
+    {
+        pRingBuffer->mCurrentFrameOpen = false;
+    }
+
+    pSlot->mInUse = false;
+    pSlot->mExternalReferences = 0;
+    pSlot->mAllocationCount = 0;
+    pSlot->mRangeStart = 0;
+    pSlot->mRangeEnd = 0;
+    pSlot->mWrapped = false;
+    pSlot->mFenceComplete = false;
+}
+
+static inline bool tfGPURingBufferFenceComplete(GPURingBuffer* pRingBuffer, GPURingBufferFrameSlot* pSlot)
+{
+    if (pSlot->mFenceComplete)
+    {
+        return true;
+    }
+
+    if (pSlot->pFence && pRingBuffer->pFenceStatusFn &&
+        pRingBuffer->pFenceStatusFn(pRingBuffer->pFenceStatusUserData, pSlot->pFence))
+    {
+        pSlot->mFenceComplete = true;
+        return true;
+    }
+
+    return false;
+}
+
+static inline void tfRecycleGPURingBufferFrameSlots(GPURingBuffer* pRingBuffer)
+{
+    for (uint32_t i = 0; i < pRingBuffer->mFrameSlotCount; ++i)
+    {
+        GPURingBufferFrameSlot* pSlot = &pRingBuffer->mFrameSlots[i];
+        if (!pSlot->mInUse || pSlot->mExternalReferences != 0 ||
+            (i == pRingBuffer->mCurrentFrameSlot && pRingBuffer->mCurrentFrameOpen))
+        {
+            continue;
+        }
+
+        if (tfGPURingBufferFenceComplete(pRingBuffer, pSlot))
+        {
+            tfRetireGPURingBufferFrameSlot(pRingBuffer, pSlot);
+        }
+    }
+}
+
+static inline void initGPURingBufferFrameState(GPURingBuffer* pRingBuffer, uint32_t frameSlotCount)
+{
+    ASSERT(pRingBuffer);
+    if (!pRingBuffer)
+    {
+        return;
+    }
+
+    if (frameSlotCount == 0)
+    {
+        frameSlotCount = GPU_RING_BUFFER_DEFAULT_FRAME_SLOTS;
+    }
+
+    ASSERT(frameSlotCount <= MAX_GPU_RING_BUFFER_FRAME_SLOTS);
+    if (frameSlotCount > MAX_GPU_RING_BUFFER_FRAME_SLOTS)
+    {
+        frameSlotCount = MAX_GPU_RING_BUFFER_FRAME_SLOTS;
+    }
+
+    pRingBuffer->mFrameSlotCount = frameSlotCount;
+    pRingBuffer->mFrameManaged = false;
+    pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_OK;
+    tfResetGPURingBufferFrameSlots(pRingBuffer, true);
+}
+
+static inline void setGPURingBufferFenceStatusCallback(GPURingBuffer* pRingBuffer, GPURingBufferFenceStatusFn pFenceStatusFn,
+                                                        void* pUserData)
+{
+    pRingBuffer->pFenceStatusFn = pFenceStatusFn;
+    pRingBuffer->pFenceStatusUserData = pUserData;
+}
+
+// Convenience callback for rings backed by a The-Forge Renderer queue fence.
+static inline bool gpuRingBufferRendererFenceComplete(void* pUserData, Fence* pFence)
+{
+    Renderer* pRenderer = (Renderer*)pUserData;
+    if (!pRenderer || !pFence)
+    {
+        return false;
+    }
+
+    FenceStatus status = FENCE_STATUS_NOTSUBMITTED;
+    getFenceStatus(pRenderer, pFence, &status);
+    return status == FENCE_STATUS_COMPLETE;
+}
+
+// Call this only after the queue fence associated with a frame slot has completed.
+static inline void markGPURingBufferFrameFenceComplete(GPURingBuffer* pRingBuffer, uint32_t frameSlot)
+{
+    if (pRingBuffer && frameSlot < pRingBuffer->mFrameSlotCount && pRingBuffer->mFrameSlots[frameSlot].mInUse)
+    {
+        pRingBuffer->mFrameSlots[frameSlot].mFenceComplete = true;
+    }
+}
+
+// Opens a new frame slot and binds the fence that will signal when its GPU work is done.
+// The slot is not eligible for reuse until the fence completes and all external references are released.
+static inline GPURingBufferResult beginGPURingBufferFrame(GPURingBuffer* pRingBuffer, uint64_t frameIndex,
+                                                           Fence* pFence = NULL)
+{
+    if (!pRingBuffer || !pRingBuffer->pBuffer)
+    {
+        return GPU_RING_BUFFER_RESULT_INVALID_ARGUMENT;
+    }
+
+    if (pRingBuffer->mFrameSlotCount == 0)
+    {
+        pRingBuffer->mFrameSlotCount = GPU_RING_BUFFER_DEFAULT_FRAME_SLOTS;
+    }
+    if (pRingBuffer->mFrameSlotCount > MAX_GPU_RING_BUFFER_FRAME_SLOTS)
+    {
+        pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_INVALID_ARGUMENT;
+        return pRingBuffer->mLastResult;
+    }
+
+    pRingBuffer->mFrameManaged = true;
+
+    if (pRingBuffer->mCurrentFrameOpen && pRingBuffer->mCurrentFrameIndex == frameIndex)
+    {
+        pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_OK;
+        return pRingBuffer->mLastResult;
+    }
+
+    tfRecycleGPURingBufferFrameSlots(pRingBuffer);
+
+    uint32_t freeSlot = UINT32_MAX;
+    for (uint32_t i = 0; i < pRingBuffer->mFrameSlotCount; ++i)
+    {
+        if (!pRingBuffer->mFrameSlots[i].mInUse)
+        {
+            freeSlot = i;
+            break;
+        }
+    }
+
+    if (freeSlot == UINT32_MAX)
+    {
+        bool externallyReferenced = false;
+        for (uint32_t i = 0; i < pRingBuffer->mFrameSlotCount; ++i)
+        {
+            externallyReferenced |= pRingBuffer->mFrameSlots[i].mExternalReferences != 0;
+        }
+
+        pRingBuffer->mLastResult =
+            externallyReferenced ? GPU_RING_BUFFER_RESULT_EXTERNALLY_REFERENCED : GPU_RING_BUFFER_RESULT_FRAME_SLOT_EXHAUSTED;
+        return pRingBuffer->mLastResult;
+    }
+
+    pRingBuffer->mFrameGeneration++;
+    if (pRingBuffer->mFrameGeneration == 0)
+    {
+        pRingBuffer->mFrameGeneration = 1;
+    }
+
+    GPURingBufferFrameSlot* pSlot = &pRingBuffer->mFrameSlots[freeSlot];
+    *pSlot = {};
+    pSlot->pBuffer = pRingBuffer->pBuffer;
+    pSlot->mFrameSlot = freeSlot;
+    pSlot->mWriteOffset = pRingBuffer->mCurrentBufferOffset;
+    pSlot->mInUse = true;
+    pSlot->mFrameIndex = frameIndex;
+    pSlot->mRangeStart = pRingBuffer->mCurrentBufferOffset;
+    pSlot->mRangeEnd = pRingBuffer->mCurrentBufferOffset;
+    pSlot->mGeneration = pRingBuffer->mFrameGeneration;
+    pSlot->pFence = pFence;
+
+    pRingBuffer->mCurrentFrameSlot = freeSlot;
+    pRingBuffer->mCurrentFrameIndex = frameIndex;
+    pRingBuffer->mCurrentFrameOpen = true;
+    pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_OK;
+    return pRingBuffer->mLastResult;
+}
+
+static inline void setGPURingBufferFrameFence(GPURingBuffer* pRingBuffer, Fence* pFence)
+{
+    if (pRingBuffer && pRingBuffer->mCurrentFrameOpen && pRingBuffer->mCurrentFrameSlot < pRingBuffer->mFrameSlotCount)
+    {
+        GPURingBufferFrameSlot* pSlot = &pRingBuffer->mFrameSlots[pRingBuffer->mCurrentFrameSlot];
+        pSlot->pFence = pFence;
+        pSlot->mFenceComplete = false;
+    }
+}
+
+static inline void endGPURingBufferFrame(GPURingBuffer* pRingBuffer)
+{
+    if (pRingBuffer)
+    {
+        pRingBuffer->mCurrentFrameOpen = false;
+    }
+}
+
+static inline GPURingBufferResult retireGPURingBufferFrame(GPURingBuffer* pRingBuffer, uint32_t frameSlot,
+                                                            bool fenceComplete)
+{
+    if (!pRingBuffer || frameSlot >= pRingBuffer->mFrameSlotCount || pRingBuffer->mFrameSlotCount == 0)
+    {
+        return GPU_RING_BUFFER_RESULT_INVALID_ARGUMENT;
+    }
+
+    GPURingBufferFrameSlot* pSlot = &pRingBuffer->mFrameSlots[frameSlot];
+    if (!pSlot->mInUse)
+    {
+        pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_OK;
+        return pRingBuffer->mLastResult;
+    }
+
+    if (pSlot->mExternalReferences != 0)
+    {
+        pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_EXTERNALLY_REFERENCED;
+        return pRingBuffer->mLastResult;
+    }
+
+    if (pSlot->pFence && !fenceComplete && !tfGPURingBufferFenceComplete(pRingBuffer, pSlot))
+    {
+        pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_WAITING_ON_FENCE;
+        return pRingBuffer->mLastResult;
+    }
+
+    tfRetireGPURingBufferFrameSlot(pRingBuffer, pSlot);
+    pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_OK;
+    return pRingBuffer->mLastResult;
+}
+
+static inline GPURingBufferResult recycleGPURingBufferFrames(GPURingBuffer* pRingBuffer)
+{
+    if (!pRingBuffer)
+    {
+        return GPU_RING_BUFFER_RESULT_INVALID_ARGUMENT;
+    }
+
+    tfRecycleGPURingBufferFrameSlots(pRingBuffer);
+    pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_OK;
+    return pRingBuffer->mLastResult;
+}
+
+static inline GPURingBufferResult tryGetGPURingBufferOffset(GPURingBuffer* pRingBuffer, uint32_t memoryRequirement,
+                                                             uint32_t alignment, GPURingBufferOffset* pOutOffset);
+
+// Keeps a frame slot alive for a consumer outside the ring's normal frame lifetime.
+// Every successful retain must be matched by releaseGPURingBufferOffset.
+static inline GPURingBufferResult retainGPURingBufferOffset(GPURingBuffer* pRingBuffer,
+                                                             const GPURingBufferOffset* pOffset)
+{
+    if (!pRingBuffer || !pOffset || !pRingBuffer->mFrameManaged || pOffset->mFrameSlot >= pRingBuffer->mFrameSlotCount)
+    {
+        return GPU_RING_BUFFER_RESULT_INVALID_ARGUMENT;
+    }
+
+    GPURingBufferFrameSlot* pSlot = &pRingBuffer->mFrameSlots[pOffset->mFrameSlot];
+    if (!pSlot->mInUse || pSlot->mGeneration != pOffset->mFrameGeneration || pSlot->pBuffer != pOffset->pBuffer ||
+        pOffset->mOffset > pRingBuffer->mMaxBufferSize ||
+        pOffset->mSize > pRingBuffer->mMaxBufferSize - pOffset->mOffset || pSlot->mExternalReferences == UINT32_MAX)
+    {
+        pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_INVALID_ARGUMENT;
+        return pRingBuffer->mLastResult;
+    }
+
+    pSlot->mExternalReferences++;
+    pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_OK;
+    return pRingBuffer->mLastResult;
+}
+
+static inline GPURingBufferResult releaseGPURingBufferOffset(GPURingBuffer* pRingBuffer,
+                                                              const GPURingBufferOffset* pOffset)
+{
+    if (!pRingBuffer || !pOffset || pOffset->mFrameSlot >= pRingBuffer->mFrameSlotCount)
+    {
+        return GPU_RING_BUFFER_RESULT_INVALID_ARGUMENT;
+    }
+
+    GPURingBufferFrameSlot* pSlot = &pRingBuffer->mFrameSlots[pOffset->mFrameSlot];
+    if (!pSlot->mInUse || pSlot->mGeneration != pOffset->mFrameGeneration || pSlot->mExternalReferences == 0)
+    {
+        pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_INVALID_ARGUMENT;
+        return pRingBuffer->mLastResult;
+    }
+
+    pSlot->mExternalReferences--;
+    pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_OK;
+    return pRingBuffer->mLastResult;
+}
 
 #ifndef MAX_GPU_CMD_POOLS_PER_RING
 #define MAX_GPU_CMD_POOLS_PER_RING 64u
@@ -101,6 +517,7 @@ static inline void addGPURingBuffer(Renderer* pRenderer, const BufferDesc* pBuff
     loadDesc.mDesc.pName = "GPURingBuffer";
     loadDesc.ppBuffer = &pRingBuffer->pBuffer;
     addResource(&loadDesc, NULL);
+    initGPURingBufferFrameState(pRingBuffer, GPU_RING_BUFFER_DEFAULT_FRAME_SLOTS);
 }
 
 static inline void addUniformGPURingBuffer(Renderer* pRenderer, uint32_t requiredUniformBufferSize, GPURingBuffer* pRingBuffer,
@@ -129,31 +546,160 @@ static inline void addUniformGPURingBuffer(Renderer* pRenderer, uint32_t require
     loadDesc.mDesc = ubDesc;
     loadDesc.ppBuffer = &pRingBuffer->pBuffer;
     addResource(&loadDesc, NULL);
+    initGPURingBufferFrameState(pRingBuffer, GPU_RING_BUFFER_DEFAULT_FRAME_SLOTS);
 }
 
 static inline void removeGPURingBuffer(GPURingBuffer* pRingBuffer) { removeResource(pRingBuffer->pBuffer); }
 
-static inline void resetGPURingBuffer(GPURingBuffer* pRingBuffer) { pRingBuffer->mCurrentBufferOffset = 0; }
-
-static inline GPURingBufferOffset getGPURingBufferOffset(GPURingBuffer* pRingBuffer, uint32_t memoryRequirement, uint32_t alignment = 0)
+static inline void resetGPURingBuffer(GPURingBuffer* pRingBuffer)
 {
-    uint32_t alignedSize = round_up(memoryRequirement, alignment ? alignment : pRingBuffer->mBufferAlignment);
+    // This is an explicit full reset. Retire all slots before calling it when
+    // the ring is frame managed; outstanding references are invalidated.
+    tfResetGPURingBufferFrameSlots(pRingBuffer, true);
+}
+
+static inline GPURingBufferResult tryGetGPURingBufferOffset(GPURingBuffer* pRingBuffer, uint32_t memoryRequirement,
+                                                             uint32_t alignment, GPURingBufferOffset* pOutOffset)
+{
+    if (!pRingBuffer || !pOutOffset || !pRingBuffer->pBuffer)
+    {
+        return GPU_RING_BUFFER_RESULT_INVALID_ARGUMENT;
+    }
+
+    const uint64_t requestedAlignment = alignment ? alignment : pRingBuffer->mBufferAlignment;
+    bool           roundUpSucceeded = false;
+    const uint64_t alignedSize = tfRingBufferRoundUp(memoryRequirement, requestedAlignment, &roundUpSucceeded);
+    if (!roundUpSucceeded)
+    {
+        pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_INVALID_ARGUMENT;
+        return pRingBuffer->mLastResult;
+    }
 
     if (alignedSize > pRingBuffer->mMaxBufferSize)
     {
-        ASSERT(false && "Ring Buffer too small for memory requirement");
-        return { NULL, 0 };
+        pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_TOO_SMALL;
+        return pRingBuffer->mLastResult;
     }
 
-    if (pRingBuffer->mCurrentBufferOffset + alignedSize >= pRingBuffer->mMaxBufferSize)
+    uint64_t writeOffset = pRingBuffer->mCurrentBufferOffset;
+    if (pRingBuffer->mFrameManaged)
     {
-        pRingBuffer->mCurrentBufferOffset = 0;
+        if (!pRingBuffer->mCurrentFrameOpen || pRingBuffer->mCurrentFrameSlot >= pRingBuffer->mFrameSlotCount)
+        {
+            pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_INVALID_FRAME;
+            return pRingBuffer->mLastResult;
+        }
+
+        GPURingBufferFrameSlot* pSlot = &pRingBuffer->mFrameSlots[pRingBuffer->mCurrentFrameSlot];
+        if (!pSlot->mInUse || pSlot->pBuffer != pRingBuffer->pBuffer || pSlot->mWriteOffset != writeOffset)
+        {
+            pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_OUT_OF_BOUNDS;
+            return pRingBuffer->mLastResult;
+        }
     }
 
-    GPURingBufferOffset ret = { pRingBuffer->pBuffer, pRingBuffer->mCurrentBufferOffset };
-    pRingBuffer->mCurrentBufferOffset += alignedSize;
+    if (writeOffset > pRingBuffer->mMaxBufferSize)
+    {
+        pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_OUT_OF_BOUNDS;
+        return pRingBuffer->mLastResult;
+    }
 
-    return ret;
+    if (alignedSize > pRingBuffer->mMaxBufferSize - writeOffset)
+    {
+        writeOffset = 0;
+    }
+
+    if (alignedSize > pRingBuffer->mMaxBufferSize - writeOffset)
+    {
+        pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_OUT_OF_BOUNDS;
+        return pRingBuffer->mLastResult;
+    }
+
+    const uint64_t allocationEnd = writeOffset + alignedSize;
+
+    if (pRingBuffer->mFrameManaged)
+    {
+        bool                    externallyReferenced = false;
+        bool                    waitingOnFence = false;
+        bool                    stillInUse = false;
+        GPURingBufferFrameSlot* pWriteSlot = &pRingBuffer->mFrameSlots[pRingBuffer->mCurrentFrameSlot];
+
+        for (uint32_t i = 0; i < pRingBuffer->mFrameSlotCount; ++i)
+        {
+            GPURingBufferFrameSlot* pSlot = &pRingBuffer->mFrameSlots[i];
+            if (tfRingBufferFrameSlotIntersects(pSlot, writeOffset, allocationEnd, pRingBuffer->mMaxBufferSize))
+            {
+                stillInUse = true;
+                externallyReferenced |= pSlot->mExternalReferences != 0;
+                waitingOnFence |= pSlot->pFence && !pSlot->mFenceComplete;
+            }
+        }
+
+        if (externallyReferenced || waitingOnFence)
+        {
+            pRingBuffer->mLastResult =
+                externallyReferenced ? GPU_RING_BUFFER_RESULT_EXTERNALLY_REFERENCED : GPU_RING_BUFFER_RESULT_WAITING_ON_FENCE;
+            return pRingBuffer->mLastResult;
+        }
+
+        if (stillInUse)
+        {
+            pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_FRAME_STILL_IN_USE;
+            return pRingBuffer->mLastResult;
+        }
+
+        // The table row is validated before any state is updated. This keeps a
+        // failed allocation from advancing the cursor into in-use frame data.
+        if (pWriteSlot->mAllocationCount == 0)
+        {
+            pWriteSlot->mRangeStart = writeOffset;
+            pWriteSlot->mRangeEnd = allocationEnd;
+            pWriteSlot->mWrapped = false;
+        }
+        else
+        {
+            if (!pWriteSlot->mWrapped &&
+                (writeOffset < pWriteSlot->mRangeStart || writeOffset < pWriteSlot->mWriteOffset))
+            {
+                pWriteSlot->mWrapped = true;
+            }
+            pWriteSlot->mRangeEnd = allocationEnd;
+        }
+
+        pWriteSlot->mWriteOffset = allocationEnd >= pRingBuffer->mMaxBufferSize ? 0 : allocationEnd;
+        pWriteSlot->mAllocationCount++;
+
+        pOutOffset->pBuffer = pWriteSlot->pBuffer;
+        pOutOffset->mOffset = writeOffset;
+        pOutOffset->mSize = alignedSize;
+        pOutOffset->mFrameSlot = pWriteSlot->mFrameSlot;
+        pOutOffset->mFrameGeneration = pWriteSlot->mGeneration;
+    }
+    else
+    {
+        pOutOffset->pBuffer = pRingBuffer->pBuffer;
+        pOutOffset->mOffset = writeOffset;
+        pOutOffset->mSize = alignedSize;
+        pOutOffset->mFrameSlot = UINT32_MAX;
+        pOutOffset->mFrameGeneration = 0;
+    }
+
+    pRingBuffer->mCurrentBufferOffset = allocationEnd >= pRingBuffer->mMaxBufferSize ? 0 : allocationEnd;
+    pRingBuffer->mLastResult = GPU_RING_BUFFER_RESULT_OK;
+    return pRingBuffer->mLastResult;
+}
+
+static inline GPURingBufferOffset getGPURingBufferOffset(GPURingBuffer* pRingBuffer, uint32_t memoryRequirement, uint32_t alignment = 0)
+{
+    GPURingBufferOffset offset = {};
+    const GPURingBufferResult result = tryGetGPURingBufferOffset(pRingBuffer, memoryRequirement, alignment, &offset);
+    if (result != GPU_RING_BUFFER_RESULT_OK)
+    {
+        ASSERT(false && "Ring Buffer too small for memory requirement");
+        return GPURingBufferOffset{};
+    }
+
+    return offset;
 }
 
 static inline void initGpuCmdRing(Renderer* pRenderer, const GpuCmdRingDesc* pDesc, GpuCmdRing* pOut)
