@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid73012",
+  "B": "/home/dev/feedback/uid73012",
+  "sha": "898a1eaffcba777635d833363cdd9c791b8f3ffe",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "ConfettiFX",
+    "repo": "The-Forge",
+    "sha": "898a1eaffcba777635d833363cdd9c791b8f3ffe"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "The-Forge",
+    "cloneUrl": "https://github.com/RobertaWilde/The-Forge.git"
+  },
+  "at": "2026-12-07T23:05:45.058Z"
+}
