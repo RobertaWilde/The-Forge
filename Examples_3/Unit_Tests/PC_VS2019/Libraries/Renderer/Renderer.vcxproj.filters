@@ -61,6 +61,9 @@
     <Filter Include="Renderer\Interfaces">
       <UniqueIdentifier>{86bcef8f-3f45-467a-8189-9d5f3909420d}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Renderer\VirtualTexture">
+      <UniqueIdentifier>{5f2b3f9d-a31e-47d4-9f4e-5cb4c7d67bd8}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Resources\ResourceLoader\Interfaces">
       <UniqueIdentifier>{13c6c30f-45c5-4722-8644-2151a756b97d}</UniqueIdentifier>
     </Filter>
@@ -92,6 +95,9 @@
     </ClCompile>
     <ClCompile Include="..\..\..\..\..\Common_3\Renderer\ParticleSystem\ParticleSystem.cpp">
       <Filter>Renderer\ParticleSystem</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\..\..\Common_3\Renderer\VirtualTexture\VirtualTexture.cpp">
+      <Filter>Renderer\VirtualTexture</Filter>
     </ClCompile>
     <ClCompile Include="..\..\..\..\..\Common_3\Renderer\VisibilityBuffer\VisibilityBuffer.cpp">
       <Filter>Renderer\VisibilityBuffer</Filter>
@@ -166,6 +172,9 @@
       <Filter>Graphics\ThirdParty\OpenSource\VulkanMemoryAllocator</Filter>
     </ClInclude>
     <ClInclude Include="..\..\..\..\..\Common_3\Renderer\Interfaces\IParticleSystem.h">
+      <Filter>Renderer\Interfaces</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\..\..\Common_3\Renderer\Interfaces\IVirtualTexture.h">
       <Filter>Renderer\Interfaces</Filter>
     </ClInclude>
     <ClInclude Include="..\..\..\..\..\Common_3\Renderer\Interfaces\IVisibilityBuffer.h">

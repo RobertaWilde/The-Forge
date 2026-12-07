@@ -19,12 +19,14 @@
     <ClCompile Include="..\..\..\..\Common_3\Tools\Network\Network.c" />
     <ClCompile Include="..\..\..\..\Common_3\Tools\ReloadServer\ReloadClient.cpp" />
     <ClCompile Include="..\..\..\..\Common_3\Renderer\VisibilityBuffer2\VisibilityBuffer2.cpp" />
+    <ClCompile Include="..\..\..\..\Common_3\Renderer\VirtualTexture\VirtualTexture.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\..\..\Common_3\Graphics\GraphicsConfig.h" />
     <ClInclude Include="..\..\..\..\Common_3\Graphics\Interfaces\IGraphics.h" />
     <ClInclude Include="..\..\..\..\Common_3\Graphics\Interfaces\IRay.h" />
     <ClInclude Include="..\..\..\..\Common_3\Graphics\Vulkan\VulkanCapsBuilder.h" />
+    <ClInclude Include="..\..\..\..\Common_3\Renderer\Interfaces\IVirtualTexture.h" />
     <ClInclude Include="..\..\..\..\Common_3\Graphics\Vulkan\VulkanConfig.h" />
     <ClInclude Include="..\..\..\..\Common_3\Resources\ResourceLoader\Interfaces\IResourceLoader.h" />
     <ClInclude Include="..\..\..\..\Common_3\Tools\Network\Network.h" />

@@ -10,9 +10,13 @@
   </VirtualDirectory>
   <VirtualDirectory Name="Interfaces">
     <File Name="../../../../Common_3/Renderer/Interfaces/IVisibilityBuffer.h"/>
+    <File Name="../../../../Common_3/Renderer/Interfaces/IVirtualTexture.h"/>
   </VirtualDirectory>
   <VirtualDirectory Name="VisibilityBuffer">
     <File Name="../../../../Common_3/Renderer/VisibilityBuffer/VisibilityBuffer.cpp"/>
+  </VirtualDirectory>
+  <VirtualDirectory Name="VirtualTexture">
+    <File Name="../../../../Common_3/Renderer/VirtualTexture/VirtualTexture.cpp"/>
   </VirtualDirectory>
   <Description/>
   <Dependencies/>

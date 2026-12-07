@@ -7,9 +7,13 @@
   </Plugins>
   <VirtualDirectory Name="Interfaces">
     <File Name="../../../../Common_3/Renderer/Interfaces/IVisibilityBuffer2.h"/>
+    <File Name="../../../../Common_3/Renderer/Interfaces/IVirtualTexture.h"/>
   </VirtualDirectory>
   <VirtualDirectory Name="VisibilityBuffer2">
     <File Name="../../../../Common_3/Renderer/VisibilityBuffer2/VisibilityBuffer2.cpp"/>
+  </VirtualDirectory>
+  <VirtualDirectory Name="VirtualTexture">
+    <File Name="../../../../Common_3/Renderer/VirtualTexture/VirtualTexture.cpp"/>
   </VirtualDirectory>
   <Description/>
   <Dependencies/>
