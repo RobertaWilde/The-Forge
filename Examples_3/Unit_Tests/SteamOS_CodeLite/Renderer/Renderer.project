@@ -8,7 +8,11 @@
   <VirtualDirectory Name="ParticleSystem">
     <File Name="../../../../Common_3/Renderer/ParticleSystem/ParticleSystem.cpp"/>
   </VirtualDirectory>
+  <VirtualDirectory Name="FrameGraph">
+    <File Name="../../../../Common_3/Renderer/FrameGraph/FrameGraph.cpp"/>
+  </VirtualDirectory>
   <VirtualDirectory Name="Interfaces">
+    <File Name="../../../../Common_3/Renderer/Interfaces/IFrameGraph.h"/>
     <File Name="../../../../Common_3/Renderer/Interfaces/IVisibilityBuffer.h"/>
   </VirtualDirectory>
   <VirtualDirectory Name="VisibilityBuffer">

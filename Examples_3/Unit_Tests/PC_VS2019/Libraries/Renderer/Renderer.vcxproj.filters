@@ -10,6 +10,9 @@
     <Filter Include="Renderer\ParticleSystem">
       <UniqueIdentifier>{3bac518d-6064-484d-9b08-f87620defe28}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Renderer\FrameGraph">
+      <UniqueIdentifier>{a2eab8cc-fb43-4b9e-bc4c-bbc29b9fffe1}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Renderer">
       <UniqueIdentifier>{db288e4c-cf51-4ee7-9965-cf5b09be57d3}</UniqueIdentifier>
     </Filter>
@@ -90,6 +93,9 @@
     <ClCompile Include="..\..\..\..\..\Common_3\Graphics\GraphicsConfig.cpp">
       <Filter>Graphics</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\..\..\..\Common_3\Renderer\FrameGraph\FrameGraph.cpp">
+      <Filter>Renderer\FrameGraph</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\..\..\..\Common_3\Renderer\ParticleSystem\ParticleSystem.cpp">
       <Filter>Renderer\ParticleSystem</Filter>
     </ClCompile>
@@ -166,6 +172,9 @@
       <Filter>Graphics\ThirdParty\OpenSource\VulkanMemoryAllocator</Filter>
     </ClInclude>
     <ClInclude Include="..\..\..\..\..\Common_3\Renderer\Interfaces\IParticleSystem.h">
+      <Filter>Renderer\Interfaces</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\..\..\Common_3\Renderer\Interfaces\IFrameGraph.h">
       <Filter>Renderer\Interfaces</Filter>
     </ClInclude>
     <ClInclude Include="..\..\..\..\..\Common_3\Renderer\Interfaces\IVisibilityBuffer.h">
