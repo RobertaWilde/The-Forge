@@ -146,7 +146,13 @@ void CS_MAIN( SV_GroupThreadID(uint3) inGroupId, SV_GroupID(uint3) groupId )
 			bool clip = verticesInFrontOfNearPlane > 2;
 			float2 min_p = floor(min(min(verticesSS[0].xy, verticesSS[1].xy), verticesSS[2].xy));
 			float2 max_p = ceil(max(max(verticesSS[0].xy, verticesSS[1].xy), verticesSS[2].xy));
-			bool frustumCull = (max_p.x < 2) || (max_p.y < 1) || (min_p.x > windowSize.x - 1) || (min_p.y > windowSize.y - 1) || (verticesSS[0].z <= 0.0f);
+			// With reverse-Z, NDC depth is 1 at the near plane and 0 at the
+			// far plane. A triangle is beyond the far plane only when every
+			// vertex is at or past it; a single vertex past the far plane must
+			// not discard the whole triangle.
+			bool beyondFarPlane = (verticesSS[0].z <= 0.0f) && (verticesSS[1].z <= 0.0f) && (verticesSS[2].z <= 0.0f);
+			bool frustumCull   = (max_p.x < 2) || (max_p.y < 1) || (min_p.x > windowSize.x - 1) ||
+			                   (min_p.y > windowSize.y - 1) || beyondFarPlane;
 			float3 edge10 = verticesSS[1] - verticesSS[0];
 			float3 edge20 = verticesSS[2] - verticesSS[0];
 			min_p = clamp(min_p, float2(0.0f, 0.0f), float2(windowSize) - f2(1.0f));

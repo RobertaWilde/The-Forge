@@ -104,7 +104,10 @@ bool FilterTriangle(uint indices[3], const float4 clipVertices[3], bool cullBack
 #endif
 
 #if ENABLE_CULL_FRUSTUM
-	if (verticesInFrontOfNearPlane > 0)
+	// Only a triangle that is fully behind the near plane (all three
+	// vertices have w < 0) can be discarded. A triangle straddling the near
+	// plane still covers screen area and is clipped by the rasterizer.
+	if (verticesInFrontOfNearPlane == 3)
 		return true;
 
 	float minx = min(min(screenSpaceVertices[0].x, screenSpaceVertices[1].x), screenSpaceVertices[2].x);
