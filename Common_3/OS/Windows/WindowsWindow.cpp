@@ -258,6 +258,11 @@ static void onResize(WindowDesc* wnd, int32_t newSizeX, int32_t newSizeY)
         return;
     }
 
+    if (newSizeX <= 0 || newSizeY <= 0)
+    {
+        return;
+    }
+
     pWindowAppRef->mSettings.mFullScreen = wnd->fullScreen;
     if (pWindowAppRef->mSettings.mWidth == newSizeX && pWindowAppRef->mSettings.mHeight == newSizeY)
     {

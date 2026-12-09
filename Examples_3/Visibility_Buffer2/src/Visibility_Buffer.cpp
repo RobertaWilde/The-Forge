@@ -1676,7 +1676,8 @@ public:
 
             // Get the current render target for this frame
             acquireNextImage(pRenderer, pSwapChain, pImageAcquiredSemaphore, NULL, &presentIndex);
-            presentImage(graphicsCmd, frameIdx, pScreenRenderTarget, pSwapChain->ppRenderTargets[presentIndex]);
+            RenderTarget* pPresentSource = gAppSettings.mEnableGodray ? pCurveConversionRenderTarget : pIntermediateRenderTarget;
+            presentImage(graphicsCmd, frameIdx, pPresentSource, pSwapChain->ppRenderTargets[presentIndex]);
 
             cmdBeginGpuTimestampQuery(graphicsCmd, gGraphicsProfileToken, "UI Pass");
             drawGUI(graphicsCmd, presentIndex);
@@ -3168,8 +3169,6 @@ public:
         cmdBindDescriptorSet(cmd, 0, pDescriptorSetPersistent);
         cmdDraw(cmd, 3, 0);
         cmdBindRenderTargets(cmd, NULL);
-
-        pScreenRenderTarget = pCurveConversionRenderTarget;
 
         cmdEndGpuTimestampQuery(cmd, gGraphicsProfileToken);
     }

@@ -434,6 +434,21 @@ void restoreResolutions()
 
 static void onResize(WindowDesc* wnd, int32_t newSizeX, int32_t newSizeY)
 {
+    if (pWindowAppRef == nullptr || !pWindowAppRef->mSettings.mInitialized)
+    {
+        return;
+    }
+
+    if (newSizeX <= 0 || newSizeY <= 0)
+    {
+        return;
+    }
+
+    if (pWindowAppRef->mSettings.mWidth == newSizeX && pWindowAppRef->mSettings.mHeight == newSizeY)
+    {
+        return;
+    }
+
     pWindowAppRef->mSettings.mWidth = newSizeX;
     pWindowAppRef->mSettings.mHeight = newSizeY;
     pWindowAppRef->mSettings.mFullScreen = wnd->fullScreen;

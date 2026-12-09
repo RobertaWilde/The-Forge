@@ -101,7 +101,13 @@ OSInfo* getOsInfo() { return &gOsInfo; }
 
 ThermalStatus getThermalStatus() { return THERMAL_STATUS_NOT_SUPPORTED; }
 
-void requestReload(const ReloadDesc* pReloadDesc) { gReloadDescriptor = *pReloadDesc; }
+void requestReload(const ReloadDesc* pReloadDesc)
+{
+    if (gReloadDescriptor.mType == RELOAD_TYPE_ALL)
+        gReloadDescriptor = *pReloadDesc;
+    else
+        gReloadDescriptor.mType = (ReloadType)(gReloadDescriptor.mType | pReloadDesc->mType);
+}
 
 void requestShutdown() { gQuit = true; }
 

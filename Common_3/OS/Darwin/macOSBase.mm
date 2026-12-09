@@ -161,7 +161,13 @@ void requestShutdown()
     });
 }
 
-void requestReload(const ReloadDesc* pReloadDesc) { gReloadDescriptor = *pReloadDesc; }
+void requestReload(const ReloadDesc* pReloadDesc)
+{
+    if (gReloadDescriptor.mType == RELOAD_TYPE_ALL)
+        gReloadDescriptor = *pReloadDesc;
+    else
+        gReloadDescriptor.mType = (ReloadType)(gReloadDescriptor.mType | pReloadDesc->mType);
+}
 
 void errorMessagePopup(const char* title, const char* msg, WindowHandle* windowHandle, errorMessagePopupCallbackFn callback)
 {
